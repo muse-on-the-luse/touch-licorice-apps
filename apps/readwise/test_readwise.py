@@ -514,6 +514,34 @@ assert 'Offline articles (6)' in texts(), texts()
 long_press(*MENU(6)); tap_label('Delete all (6)'); tap_label('Tap again: delete all (6)')
 assert 'Offline articles (0)' in texts() and g.store['o01doc0060.txt'] is None, texts()
 
+# a bulk download keeps the Inbox order (it used to come out reversed: every kept
+# article went first in the index, so the newest ended up last)
+long_press(*MENU(0))
+tap_label('Download newest 5'); g.flush()
+assert offline_ids() == ['01doc0000', '01doc0001', '01doc0002', '01doc0003', '01doc0004'], offline_ids()
+tap_label('Close')
+# a single save still lands first; the downloaded five keep their order
+tap(*MENU(0)); g.flush()
+long_press(100, row_y(5))
+tap_label('Offline'); g.flush()
+assert offline_ids() == ['01doc0005', '01doc0000', '01doc0001', '01doc0002', '01doc0003', '01doc0004'], offline_ids()
+key('back'); key('back')
+# a list downloaded before the fix, and so reversed, is put right by the next
+# download: the kept ones stay, but the list is reordered to Inbox order
+lines = [ln for ln in str(g.store['offline.txt']).split('\n') if ln]
+g.store['offline.txt'] = '\n'.join(reversed(lines))
+L.execute(f"dofile([[{SRC}]])")
+g = L.globals(); g.pending = L.table(); g.on_load(g.ctx); g.flush()
+assert offline_ids() == ['01doc0004', '01doc0003', '01doc0002', '01doc0001', '01doc0000', '01doc0005'], offline_ids()
+long_press(*MENU(0))
+tap_label('Download newest 5'); g.flush()
+assert offline_ids() == ['01doc0000', '01doc0001', '01doc0002', '01doc0003', '01doc0004', '01doc0005'], offline_ids()
+tap_label('Close')
+long_press(*MENU(6))
+all_label = [x for x in texts() if x.startswith('Delete all (')][0]
+tap_label(all_label); tap_label('Tap again: ' + all_label[0].lower() + all_label[1:])
+assert 'Offline articles (0)' in texts() and offline_ids() == [], texts()
+
 # Offline download count (Settings): default 50, tap cycles 10 / 20 / 50 / 100, saved
 tap(*MENU(7)); g.flush()
 assert 'Offline download count' in texts() and '50   (tap to change)' in texts(), texts()

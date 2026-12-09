@@ -15,7 +15,7 @@
 --   extra_out(item), extra_in(it, s)   optional: app fields kept in the index, as one string
 --   note(s), refresh(), short(s, n), wide(n), fit(s, font, w), dims() (W, H)
 --
--- Files (with pre()): offline.txt, one tab-separated line per article, newest first (id,
+-- Files (with pre()): offline.txt, one tab-separated line per article, in display order (id,
 -- progress, starred, day, site, link, title, description, extra), o<id>.txt each (encode), and
 -- actions.txt ("<act> <id>" lines).
 
@@ -243,6 +243,28 @@ function O.new(E)
   -- (M.repeats) stops the download and says why; a network hiccup is tried once more; then, or
   -- for an error of that article alone (Instapaper's "parsed content unavailable"), the article is
   -- skipped and the rest go on.
+  --
+  -- A download keeps the list's order: M.save puts each kept article first, so downloading
+  -- newest-first would come out reversed, and articles already kept would stay where they
+  -- were. When a download ends, put the downloaded articles first, in list order; the rest
+  -- keep their order. A single save is untouched (it still lands first).
+  local function order_like(ids)
+    if not ids or #ids == 0 then return end
+    local items = M.items()
+    local by_id = {}
+    for _, it in ipairs(items) do by_id[it.id] = it end
+    local out, seen = {}, {}
+    for _, it in ipairs(ids) do
+      local kept = by_id[tostring(it.id)]
+      if kept and not seen[kept.id] then out[#out + 1] = kept; seen[kept.id] = true end
+    end
+    for _, it in ipairs(items) do
+      if not seen[it.id] then out[#out + 1] = it; seen[it.id] = true end
+    end
+    for i = 1, #out do items[i] = out[i] end
+    for i = #out + 1, #items do items[i] = nil end
+    M.write()
+  end
   local dl_next
   local function dl_one(it, retried)
     dl_view()
@@ -266,7 +288,7 @@ function O.new(E)
   end
   dl_next = function()
     if not dl then return end
-    if dl.stop or dl.i >= dl.total then dl.done = true; dl_view(); E.refresh(); return end
+    if dl.stop or dl.i >= dl.total then dl.done = true; order_like(dl.order); dl_view(); E.refresh(); return end
     dl.i = dl.i + 1
     local it = dl.items[dl.i]
     if M.has(it.id) then dl.had = dl.had + 1; return dl_next() end
@@ -285,7 +307,7 @@ function O.new(E)
       if not dl then return end
       j = j + 1
       if dl.stop or j > #jobs then
-        dl.items, dl.total = got, #got
+        dl.items, dl.total, dl.order = got, #got, got
 
         dl_next()
         return

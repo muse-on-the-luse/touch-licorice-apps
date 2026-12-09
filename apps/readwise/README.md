@@ -85,7 +85,8 @@ menu's second line says `changes go straight to Readwise`, or `no access token: 
   start; tap the row to cycle 10 / 20 / 50 / 100; `offline_n=` in config.txt over USB takes any
   number up to 200): the newest ones not kept yet are saved one by one, with **Stop** (one that fails for want
   of network is tried once more, then skipped). Reader answers a list request with at most 100
-  documents, so a download of more than 100 asks for the rest in further pages. When Reader says too
+  documents, so a download of more than 100 asks for the rest in further pages. A download keeps
+  the articles in the order the list shows them. When Reader says too
   many requests (it allows 20 a minute), the download waits a minute and goes on. **Offline
   articles (N)** in the menu lists them and opens them without a connection, at the page you left;
   of a book or another document read in parts, the first part is kept (the rest needs Wi-Fi). A
