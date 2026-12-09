@@ -1,6 +1,6 @@
 -- Offline articles for the reading apps (Instapaper, wallabag, Readwise): articles the user keeps
 -- on the card to read without Wi-Fi, the long-press boxes that keep and delete them (Download
--- newest 5 / 10 / 20, Delete read / Delete all), and the Archive / Star / move requests that
+-- newest 5 / 10 / 20, plus the app's configured count when one is passed to download_choice),
 -- could not go out for want of network. The app hands over what differs in E:
 --
 --   read(name), write(name, s), remove(name)   private files (the app's cache helpers)
@@ -322,11 +322,21 @@ function O.new(E)
 
   function M.download(kind, id, title, n) M.download_many(title, { { kind = kind, id = id } }, n) end
 
-  function M.download_choice(kind, id, title)
+  function M.download_choice(kind, id, title, n0)
     local function go(n) return function() M.download(kind, id, title, n) end end
-    choice = { title = title, lines = { 'Keep for reading without Wi-Fi:' }, btns = {
-      { label = 'Download newest 5', fn = go(5) }, { label = 'Download newest 10', fn = go(10) },
-      { label = 'Download newest 20', fn = go(20) }, { label = 'Close', fn = M.close } } }
+    -- n0: the app's configured count (Readwise's Offline download count in Settings); offered
+    -- first, unless it is one of the quick choices already
+    local btns = {}
+    n0 = math.floor(tonumber(n0) or 0)
+    if n0 > O.MAX then n0 = O.MAX end
+    if n0 >= 1 and n0 ~= 5 and n0 ~= 10 and n0 ~= 20 then
+      btns[#btns + 1] = { label = 'Download newest ' .. n0, fn = go(n0) }
+    end
+    btns[#btns + 1] = { label = 'Download newest 5', fn = go(5) }
+    btns[#btns + 1] = { label = 'Download newest 10', fn = go(10) }
+    btns[#btns + 1] = { label = 'Download newest 20', fn = go(20) }
+    btns[#btns + 1] = { label = 'Close', fn = M.close }
+    choice = { title = title, lines = { 'Keep for reading without Wi-Fi:' }, btns = btns }
   end
 
   function M.delete_choice()

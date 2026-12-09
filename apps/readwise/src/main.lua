@@ -140,7 +140,21 @@ local function net_submit(opts, label, timeout, on_result, user)
   net_queue[#net_queue + 1] = { opts = opts, label = label, timeout = timeout, on_result = on_result, user = user }
   net_pump()
 end
-local cfg = { token = '', size = 'default', images = false, screen = 'portrait', hlsync = 'manual' }
+local cfg = { token = '', size = 'default', images = false, screen = 'portrait', hlsync = 'manual', offline_n = 50 }
+-- Offline downloads (long press on a list): the newest N; tap the Settings row to change it.
+-- The store keeps at most 200 (tools/gamekit/offline.lua MAX); a config.txt written over USB
+-- may hold any number, clamped here.
+local OFFLINE_N_ORDER = { 10, 20, 50, 100 }
+local function offline_n(n)
+  n = tonumber(n) or 50
+  if n < 1 then n = 1 elseif n > 200 then n = 200 end
+  return math.floor(n)
+end
+local function offline_next(n)
+  n = offline_n(n)
+  for _, v in ipairs(OFFLINE_N_ORDER) do if v > n then return v end end
+  return OFFLINE_N_ORDER[1]
+end
 for k, v in pairs(A.DEFAULTS) do cfg[k] = v end   -- AI: aion, aiprov, aiurl, aikey, aimodel, ailang, aiextra
 -- Text size for articles and the preview: one of the three system sizes (the fastest; they shift
 -- which system font the body, the headings and the feed / date line use), or the body's size in
@@ -258,10 +272,11 @@ end
 local function load_cfg()
   local ok, s = pcall(function() return ctx.storage:read('config.txt') end)
   if ok and type(s) == 'string' then
-    for k, v in s:gmatch('(%w+)=([^\n]*)') do
+    for k, v in s:gmatch('([%w_]+)=([^\n]*)') do   -- %w has no underscore: offline_n needs [%w_]
       if k == 'images' then cfg.images, cfg.imgtap = (v == '1' or v == 'tap'), v == 'tap'
       elseif k == 'size' then cfg.size = (SIZES[v] or size_px(v)) and v or 'default'
       elseif k == 'screen' then cfg.screen = v:match('^landscape') and 'landscape' or 'portrait'
+      elseif k == 'offline_n' then cfg.offline_n = offline_n(tonumber(v))
       else cfg[k] = (v:gsub('%s+$', '')) end   -- a config.txt written on Windows ends lines in CR
     end
   end
@@ -270,7 +285,7 @@ end
 local function save_cfg()
   pcall(function() ctx.storage:write('config.txt', 'token=' .. cfg.token
     .. '\nsize=' .. cfg.size .. '\nimages=' .. (cfg.images and (cfg.imgtap and 'tap' or '1') or '0') .. '\nscreen=' .. cfg.screen
-    .. '\nhlsync=' .. (cfg.hlsync == 'auto' and 'auto' or 'manual') .. A.cfg_lines(cfg)) end)
+    .. '\nhlsync=' .. (cfg.hlsync == 'auto' and 'auto' or 'manual') .. '\noffline_n=' .. offline_n(cfg.offline_n) .. A.cfg_lines(cfg)) end)
 end
 
 ------------------------------------------------------------------ network
@@ -1109,8 +1124,22 @@ local OF = require('offline').new({
     end)
   end,
   list = function(kind, id, n, done)
-    local q = '/list/?limit=' .. n .. (id and ('&tag=' .. url_encode(id)) or ('&location=' .. kind))
-    request(q, function(data, err) if data then done(to_list(data).items) else done(nil, err) end end, 'asking for the list')
+    -- Reader answers a list request with at most 100 documents (more is HTTP 400), so a
+    -- download of more than 100 asks in pages until n are gathered or there are no more.
+    local got, cursor = {}, nil
+    local function ask()
+      local m = math.min(n - #got, 100)
+      local q = '/list/?limit=' .. m .. (id and ('&tag=' .. url_encode(id)) or ('&location=' .. kind))
+      if cursor then q = q .. '&pageCursor=' .. url_encode(cursor) end
+      request(q, function(data, err)
+        if not data then done(nil, err); return end
+        local l = to_list(data)
+        for _, it in ipairs(l.items) do got[#got + 1] = it end
+        cursor = l.cursor
+        if #got >= n or not cursor then done(got) else ask() end
+      end, 'asking for the list')
+    end
+    ask()
   end,
   send = function(act, id, done)                -- a move: archive, later, new
     update(id, '{"location":"' .. act .. '"}', function(_, err) done(err) end, act == 'archive' and 'archiving' or 'moving')
@@ -1694,7 +1723,8 @@ local MENU = { { 'Inbox', 'new' }, { 'Later', 'later' }, { 'Shortlist', 'shortli
                { 'Feed', 'feed' }, { 'Tags', 'feeds' }, { 'Offline articles', 'offline' }, { 'Settings', 'settings' } }
 local SETTINGS = { { 'token', 'Access token (readwise.io/access_token)' }, { 'size', 'Text size (articles and previews)' },
                    { 'images', 'Images in articles' }, { 'hlsync', 'Send highlights' },
-                   { 'cache', 'Recently opened copies (the latest ' .. CACHE_KEEP .. ' stay)' } }
+                   { 'cache', 'Recently opened copies (the latest ' .. CACHE_KEEP .. ' stay)' },
+                   { 'offline_n', 'Offline download count' } }
 
 -- the menu's and Settings' cells: one column in portrait, two in landscape
 local function cols() return W > H and 2 or 1 end
@@ -1722,7 +1752,8 @@ settings_list = function()
   return t
 end
 -- in portrait Images and Send highlights share a row (two half cells); in landscape every cell is
--- one of two columns
+-- one of two columns. Portrait rows are 84 high (was 96) so the list and its note still fit now
+-- that Offline download count is a row of its own.
 setting_rect = function(i)
   if cols() > 1 then return cell(i, TOP + 20, 96, 96) end
   local row, col, half_w = 0, 0, (W - 48) // 2
@@ -1734,10 +1765,10 @@ setting_rect = function(i)
       if col == 1 then row, col = row + 1, 0 end
       x, w = 16, W - 32
     end
-    if k == i then return x, TOP + 20 + row * 96, w, 96 end
+    if k == i then return x, TOP + 20 + row * 84, w, 84 end
     if col == 0 then row = row + 1 end
   end
-  return 16, TOP + 20 + row * 96, W - 32, 96
+  return 16, TOP + 20 + row * 84, W - 32, 84
 end
 
 local function bar(gg, labels)
@@ -1976,6 +2007,7 @@ local function draw_settings(gg)
     if s[1] == 'hlsync' then v = cfg.hlsync == 'auto' and 'automatic' or 'manual' end
     if s[1] == 'size' then v = (size_px(cfg.size) and (cfg.size .. ' px') or cfg.size) .. '   (tap to change)' end
     if s[1] == 'screen' then v = cfg.screen .. '   (tap to change)' end
+    if s[1] == 'offline_n' then v = tostring(offline_n(cfg.offline_n)) .. '   (tap to change)' end
     if s[1] == 'ai' then v = UI.value() end
     if s[1] == 'cache' then v = clear_armed and ('Tap again to delete ' .. #copies()) or (#copies() .. '   (tap to delete)') end
     if s[1] == 'token' and #v > 10 then v = v:sub(1, 4) .. '...' .. v:sub(-4) end
@@ -2054,6 +2086,7 @@ local function edit_setting(i)
     return
   end
   if s[1] == 'size' then screen = 'textsize'; return end
+  if s[1] == 'offline_n' then cfg.offline_n = offline_next(cfg.offline_n); save_cfg(); return end
   local ok, err = pcall(function()
     ctx.input:text({ title = s[2], text = cfg[s[1]], max_bytes = 256 }, function(c, v)
       if type(v) == 'string' then cfg[s[1]] = v:gsub('^%s+', ''):gsub('%s+$', ''); save_cfg(); OFF.typed = true end
@@ -2438,13 +2471,13 @@ function on_input(c, ev)
           for i, m in ipairs(menu_items()) do
             local mx, my, mw, mh = menu_rect(i)
             if px >= mx and px < mx + mw and py >= my and py < my + mh then
-              if m[2] == 'new' or m[2] == 'later' or m[2] == 'shortlist' or m[2] == 'feed' then OF.download_choice(m[2], nil, m[1])
+              if m[2] == 'new' or m[2] == 'later' or m[2] == 'shortlist' or m[2] == 'feed' then OF.download_choice(m[2], nil, m[1], cfg.offline_n)
               elseif m[2] == 'offline' then OF.delete_choice() end
             end
           end
         elseif screen == 'feeds' then
           local it = py >= TOP + 26 and feeds.items[math.floor((py - (TOP + 26)) / 58) + feeds.top]
-          if it and it.id ~= nil then OF.download_choice('tag', tostring(it.id), it.name) end
+          if it and it.id ~= nil then OF.download_choice('tag', tostring(it.id), it.name, cfg.offline_n) end
         elseif screen == 'list' and not preview then
           local it = row_item(ev.y or 0)
           if it then open_preview(it) end

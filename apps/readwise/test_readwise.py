@@ -40,6 +40,8 @@ later = [doc(40, location='later', title='Later one')]
 archive = [doc(50, location='archive', title='Archived one')]
 tagged = [doc(60, title='Tagged one', location='later', tags={'Big Ideas': {'name': 'Big Ideas'}})]
 for d in later + archive + tagged: docs[d['id']] = d
+feed = [doc(1000 + i, location='feed', title=f'Feed {i}') for i in range(150)]
+for d in feed: docs[d['id']] = d
 
 
 def answer(method, url, body, headers):
@@ -81,7 +83,7 @@ def answer(method, url, body, headers):
         n = int(q['limit'])                                # the rows that fit: 12, or 6 in landscape
         if q.get('tag') == 'Big Ideas':
             return 200, json.dumps({'count': 1, 'nextPageCursor': None, 'results': tagged})
-        rows = {'new': inbox, 'later': later, 'archive': archive}.get(q.get('location'), [])
+        rows = {'new': inbox, 'later': later, 'archive': archive, 'feed': feed}.get(q.get('location'), [])
         start = n + 1 if q.get('pageCursor') == 'cur2' else 0
         if q.get('pageCursor') not in (None, 'cur2'):
             return 400, '{"detail":"bad cursor"}'
@@ -184,7 +186,7 @@ g.on_load(g.ctx)
 t = texts()
 assert 'Access token (readwise.io/access_token)' in t and 'config.txt over USB.' in t, t
 tap(*SET(0)); type_in('  rwTOKEN123456  ')
-assert g.store['config.txt'] == 'token=rwTOKEN123456\nsize=default\nimages=0\nscreen=portrait\nhlsync=manual', g.store['config.txt']
+assert g.store['config.txt'] == 'token=rwTOKEN123456\nsize=default\nimages=0\nscreen=portrait\nhlsync=manual\noffline_n=50', g.store['config.txt']
 assert 'rwTO...3456' in texts()
 tap(*BAR(0))
 assert calls[-1][:2] == ('GET', 'https://readwise.io/api/v3/tags/') and calls[-1][3]['Authorization'] == 'Token rwTOKEN123456', calls[-1]
@@ -511,6 +513,54 @@ tap_label('Close'); key('back')
 assert 'Offline articles (6)' in texts(), texts()
 long_press(*MENU(6)); tap_label('Delete all (6)'); tap_label('Tap again: delete all (6)')
 assert 'Offline articles (0)' in texts() and g.store['o01doc0060.txt'] is None, texts()
+
+# Offline download count (Settings): default 50, tap cycles 10 / 20 / 50 / 100, saved
+tap(*MENU(7)); g.flush()
+assert 'Offline download count' in texts() and '50   (tap to change)' in texts(), texts()
+tap_label('50   (tap to change)')
+assert '100   (tap to change)' in texts() and 'offline_n=100' in str(g.store['config.txt']), texts()
+tap_label('100   (tap to change)')
+assert '10   (tap to change)' in texts() and 'offline_n=10' in str(g.store['config.txt']), texts()
+tap_label('10   (tap to change)'); tap_label('20   (tap to change)')
+assert '50   (tap to change)' in texts() and 'offline_n=50' in str(g.store['config.txt']), texts()
+key('back')
+# long press on Inbox offers Download newest 50 next to the quick choices; it asks for 50
+long_press(*MENU(0))
+assert all(x in texts() for x in ('Download newest 50', 'Download newest 5', 'Download newest 10', 'Download newest 20')), texts()
+n = len(calls)
+tap_label('Download newest 50'); g.flush(); g.flush()
+assert any('limit=50&location=new' in c[1] for c in calls[n:]), calls[n:]
+assert len(offline_ids()) == 20 and 'Close' in texts(), (offline_ids(), texts())
+tap_label('Close')
+# a count that is already a quick choice is not offered twice
+tap(*MENU(7)); tap_label('50   (tap to change)'); tap_label('100   (tap to change)'); tap_label('10   (tap to change)')
+assert '20   (tap to change)' in texts(), texts()
+key('back'); long_press(*MENU(0))
+assert texts().count('Download newest 20') == 1, texts()
+key('back')
+# a config.txt written over USB may hold any number; it is clamped to the store's 200
+g.store['config.txt'] = 'token=rwTOKEN123456\nsize=default\nimages=0\nscreen=portrait\nhlsync=manual\noffline_n=500'
+L.execute(f"dofile([[{SRC}]])")
+g = L.globals(); g.pending = L.table(); g.on_load(g.ctx); g.flush()
+tap(*MENU(7))
+assert '200   (tap to change)' in texts(), texts()
+key('back')
+# more than 100 in one download asks Reader in pages of 100 (it rejects more with HTTP 400)
+long_press(*MENU(4))
+assert 'Download newest 200' in texts(), texts()
+n = len(calls)
+tap_label('Download newest 200')
+for _ in range(8): g.flush()
+assert any('limit=100&location=feed' in c[1] for c in calls[n:]), calls[n:]
+assert any('pageCursor=cur2' in c[1] for c in calls[n:]), calls[n:]
+assert len(offline_ids()) == 170 and 'Close' in texts(), (offline_ids(), texts())
+tap_label('Close')
+# leave the offline list as the suite expects it: empty (later tests open the first article
+# from the network, not from a kept copy)
+long_press(*MENU(6))
+all_label = [x for x in texts() if x.startswith('Delete all (')][0]
+tap_label(all_label); tap_label('Tap again: ' + all_label[0].lower() + all_label[1:])
+assert 'Offline articles (0)' in texts() and offline_ids() == [], texts()
 
 # landscape (API 2.18): Settings offers Screen; turning gives 800 x 480, two menu columns, 6 rows
 # a list page (Reader is asked for 6), and an open article laid out again at the same place
